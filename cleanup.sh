@@ -21,11 +21,16 @@
 #                                 and passwords live in Application Support and
 #                                 are NEVER touched. Requires Chrome to be quit.
 #   9. pnpm store                - ~/Library/pnpm/store. Existing node_modules
-#                                 are hardlinks and keep working; only the next
-#                                 install re-downloads.
+#                                 keep working. Never in --yes: on macOS pnpm
+#                                 clones files, so prune empties the whole store
+#                                 and every later install writes a full new copy.
 #  10. Stray recordings          - big, old media files sitting in Desktop /
 #                                 Downloads / Documents. Report + per-file
 #                                 picker, never ticked by default.
+#  11. Finished agent worktrees  - .claude/worktrees/* whose work is already on
+#                                 the remote (pushed, or its commit is in the
+#                                 default branch) and that are not active work.
+#                                 Removed with `git worktree remove`.
 #
 # Also reported (never auto-deleted): how much a reboot would likely free.
 #
@@ -41,7 +46,8 @@
 #   (none)      auto mode - scheduler; obeys 3-day gate, shows dialog
 #   --force     skip the 3-day gate, show dialog now
 #   --yes / -y  skip the gate AND the dialog; cleans the low-risk set
-#               (.next, DMGs, Docker, npm cache, Claude vm_bundles)
+#               (.next, DMGs, Docker, npm cache, Claude vm_bundles,
+#               finished agent worktrees)
 #               Does NOT touch dormant node_modules in -y (needs approval)
 #   --scan      just notify how much is cleanable, delete nothing
 #   --dry       print the plan to stdout, delete nothing, no dialog
@@ -163,7 +169,8 @@ DORM_TMP="$STATE_DIR/.dormant.$$"
 PLAN_TMP="$STATE_DIR/.plan.$$"
 TURBO_TMP="$STATE_DIR/.turbo.$$"
 MEDIA_TMP="$STATE_DIR/.media.$$"
-cleanup_temps() { rm -f "$RUNNING_TMP" "$NEXT_TMP" "$DORM_TMP" "$PLAN_TMP" "$TURBO_TMP" "$MEDIA_TMP"; }
+WT_TMP="$STATE_DIR/.worktrees.$$"
+cleanup_temps() { rm -f "$RUNNING_TMP" "$NEXT_TMP" "$DORM_TMP" "$PLAN_TMP" "$TURBO_TMP" "$MEDIA_TMP" "$WT_TMP"; }
 trap cleanup_temps EXIT
 
 # --- detect project dirs with a live dev server ---
@@ -333,6 +340,42 @@ if [ -s "$DORM_TMP" ]; then
 fi
 [ -s "$TURBO_TMP" ] && sort -rn "$TURBO_TMP" -o "$TURBO_TMP"
 
+# --- finished agent worktrees: work already on the remote, not active ---
+# Safe when nothing is uncommitted and every commit is on a remote branch, or
+# the single unpushed commit is in the default branch (cherry-pick or squash).
+: > "$WT_TMP"
+wt_kb=0; wt_count=0
+wt_done() { # $1 = worktree dir
+  local w="$1" base out subj
+  out=$(git -C "$w" rev-list HEAD --not --remotes 2>/dev/null) || return 1
+  [ -z "$out" ] && return 0
+  [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = "1" ] || return 1
+  for base in origin/HEAD origin/main origin/master ""; do
+    [ -n "$base" ] && git -C "$w" rev-parse -q --verify "$base" >/dev/null && break
+  done
+  [ -n "$base" ] || return 1
+  git -C "$w" cherry "$base" HEAD 2>/dev/null | grep -q '^-' && return 0
+  subj=$(git -C "$w" log -1 --format=%s HEAD)
+  git -C "$w" log "$base" --since='60 days ago' --format=%s | grep -qxF "$subj"
+}
+while IFS= read -r wts; do
+  case "$wts" in */.claude/worktrees) ;; *) continue ;; esac
+  for w in "$wts"/*/; do
+    w=${w%/}
+    [ -e "$w/.git" ] || continue
+    [ -n "$(protected_reason "$w")" ] && continue
+    wt_done "$w" || continue
+    sz=$(du -sk "$w" 2>/dev/null | awk '{print $1}')
+    printf '%s\t%s\n' "${sz:-0}" "$w" >> "$WT_TMP"
+    wt_kb=$((wt_kb + ${sz:-0})); wt_count=$((wt_count + 1))
+  done
+done <<EOF
+$(scan_roots | while IFS= read -r r; do
+    [ -d "$r" ] && find "$r" -maxdepth 8 -type d \( -name .git -o -name node_modules -o -name .next \) -prune \
+      -o -type d -path '*/.claude/worktrees' -print -prune 2>/dev/null
+  done)
+EOF
+
 # --- Chrome cache (safe) vs Chrome profiles (destructive - never touched) ---
 chrome_kb=0; chrome_running=0; chrome_profile_kb=0
 [ -d "$CHROME_CACHE" ] && chrome_kb=$(du -sk "$CHROME_CACHE" 2>/dev/null | awk '{print $1}')
@@ -369,7 +412,7 @@ reboot_kb=${reboot_kb:-0}
 snap_count=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c 'com.apple' || true)
 snap_count=${snap_count:-0}
 
-est_kb=$((next_kb + dmg_kb + docker_kb + npm_kb + claude_kb + dorm_kb + turbo_kb + chrome_kb + pnpm_kb))
+est_kb=$((next_kb + dmg_kb + docker_kb + npm_kb + claude_kb + dorm_kb + turbo_kb + chrome_kb + pnpm_kb + wt_kb))
 free_now=$(df -k / | awk 'NR==2{print $4}')
 
 # --- build the human-readable plan (also written to a file for Ask Claude) ---
@@ -420,6 +463,10 @@ Categories:
      Risk: YOUR CALL - these are your own files, not caches. Never ticked by
      default; opens a per-file picker. Not counted in the total above.
 
+ 11. Finished agent worktrees $(human "$wt_kb")  ($wt_count, work already on the remote)
+     Risk: none. Only worktrees with nothing uncommitted, whose commits are
+     pushed or already in the default branch, and that are not active work.
+
   Reboot would likely free  up to $(human "$reboot_kb") of temp/cache in /private/var/folders$([ "$snap_count" -gt 0 ] && printf ', plus %s local APFS snapshot(s) the OS frees on demand' "$snap_count")
      Nothing here is deleted by reclaim - just restart the Mac.
 PLAN
@@ -462,6 +509,8 @@ if [ "$MODE" = "dry" ]; then
   awk -F'\t' '{printf "  %s  %-11s  %s\n", $1, $2, $3}' "$TURBO_TMP" 2>/dev/null
   echo "--- stray recordings (size  path): ---"
   awk -F'\t' '{printf "  %s  %s\n", $1, $2}' "$MEDIA_TMP" 2>/dev/null
+  echo "--- finished agent worktrees (size  path): ---"
+  awk -F'\t' '{printf "  %s  %s\n", $1, $2}' "$WT_TMP" 2>/dev/null
   exit 0
 fi
 
@@ -482,16 +531,16 @@ echo "$now" > "$LAST_RUN"
 
 # --- decide what to clean ---
 do_next=0; do_dmg=0; do_docker=0; do_npm=0; do_claudevm=0; do_dorm=0
-do_turbo=0; do_chrome=0; do_pnpm=0; do_media=0
+do_turbo=0; do_chrome=0; do_pnpm=0; do_media=0; do_wt=0
 dorm_selected_file=""; media_selected_file=""
 action="skip"
 
 if [ "$MODE" = "yes" ]; then
   # Headless safe set. Skip dormant node_modules (needs per-project approval),
   # Turbopack caches (active projects - deserve a look), Chrome cache (needs
-  # Chrome quit) and recordings (personal files). Claude vm_bundles only if
-  # Claude.app is not running.
-  do_next=1; do_dmg=1; do_docker=1; do_npm=1; do_pnpm=1
+  # Chrome quit), recordings (personal files) and the pnpm store (see 9 above).
+  # Claude vm_bundles only if Claude.app is not running.
+  do_next=1; do_dmg=1; do_docker=1; do_npm=1; do_wt=1
   [ "$claude_running" = "0" ] && do_claudevm=1
   action="clean"
 else
@@ -833,6 +882,18 @@ if [ "$action" = "clean" ]; then
     removed_json="$removed_json{\"path\":\"pnpm:store-prune\",\"kb\":$(( ${kb_before:-0} - ${kb_after:-0} ))},"
   fi
 
+  # Worktrees: re-check right before removing, the scan may be minutes old.
+  if [ "$do_wt" = "1" ] && [ -s "$WT_TMP" ]; then
+    while IFS=$'\t' read -r kb w; do
+      [ -d "$w" ] || continue
+      [ -n "$(protected_reason "$w")" ] && continue
+      wt_done "$w" || continue
+      main=$(dirname "$(git -C "$w" rev-parse --path-format=absolute --git-common-dir)")
+      git -C "$main" worktree remove --force "$w" 2>/dev/null || { echo "FAILED: worktree remove $w"; continue; }
+      removed_json="$removed_json{\"path\":\"$(json_escape "$w")\",\"kb\":${kb:-0}},"
+    done < "$WT_TMP"
+  fi
+
   if [ "$do_media" = "1" ] && [ -n "$media_selected_file" ] && [ -s "$media_selected_file" ]; then
     while IFS= read -r f; do
       [ -z "$f" ] || [ ! -f "$f" ] && continue
@@ -846,9 +907,9 @@ if [ "$action" = "clean" ]; then
   removed_json="[${removed_json%,}]"
   after=$(df -k / | awk 'NR==2{print $4}')
   freed=$((after - before)); [ "$freed" -lt 0 ] && freed=0
-  printf '{"ts":"%s","action":"clean","freed_kb":%s,"cleaned":{"next":%s,"dmg":%s,"docker":%s,"npm":%s,"claudevm":%s,"dormant":%s,"turbopack":%s,"chrome":%s,"pnpm":%s,"media":%s},"next_dirs":%s,"dmgs":%s,"dormant_count":%s,"turbo_count":%s,"turbo_blocked":%s,"protected":{"running":%s,"dirty":%s,"recent":%s},"free_after_kb":%s,"removed":%s}\n' \
+  printf '{"ts":"%s","action":"clean","freed_kb":%s,"cleaned":{"next":%s,"dmg":%s,"docker":%s,"npm":%s,"claudevm":%s,"dormant":%s,"turbopack":%s,"chrome":%s,"pnpm":%s,"media":%s,"worktrees":%s},"next_dirs":%s,"dmgs":%s,"dormant_count":%s,"turbo_count":%s,"turbo_blocked":%s,"protected":{"running":%s,"dirty":%s,"recent":%s},"free_after_kb":%s,"removed":%s}\n' \
     "$ts" "$freed" "$do_next" "$do_dmg" "$do_docker" "$do_npm" "$do_claudevm" "$do_dorm" \
-    "$do_turbo" "$do_chrome" "$do_pnpm" "$do_media" \
+    "$do_turbo" "$do_chrome" "$do_pnpm" "$do_media" "$do_wt" \
     "$next_count" "$dmg_count" "$dorm_count" "$turbo_count" "$turbo_blocked" \
     "$prot_running" "$prot_dirty" "$prot_recent" "$after" "$removed_json" >> "$LOG"
   osascript -e "display notification \"Freed $(human "$freed") - $(human "$after") free now.\" with title \"Disk Cleanup\"" 2>/dev/null
