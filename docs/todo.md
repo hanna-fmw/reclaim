@@ -1,5 +1,6 @@
 # To-do
 
+- [ ] 2026-11-18 (Hanna): check that reclaim still does its job, e.g. the Slack message when the Mac runs low; it needs a look from time to time
 - [ ] Item 6 (Google DriveFS recommendation): surface a recommendation to switch Drive to "Stream files only" mode for `~/Library/Application Support/Google/DriveFS` (~900 MB); don't try to clear it automatically
     2026-10-28 (merged from docs/TODO-expand-scope.md) Item 6 (Google DriveFS recommendation): surface a recommendation to switch Drive to "Stream files only" mode for `~/Library/Application Support/Google/DriveFS` (~900 MB); don't try to clear it automatically
 
