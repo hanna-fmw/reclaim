@@ -31,6 +31,10 @@
 #                                 the remote (pushed, or its commit is in the
 #                                 default branch) and that are not active work.
 #                                 Removed with `git worktree remove`.
+#  12. Stale Claude temp folders - /private/tmp/claude-<uid>/<project>/<session>
+#                                 where nothing was written for CLAUDE_TMP_HOURS.
+#                                 Claude Code never deletes them when a session
+#                                 ends, and one session can leave many GB.
 #
 # Also reported (never auto-deleted): how much a reboot would likely free.
 #
@@ -47,7 +51,7 @@
 #   --force     skip the 3-day gate, show dialog now
 #   --yes / -y  skip the gate AND the dialog; cleans the low-risk set
 #               (.next, DMGs, Docker, npm cache, Claude vm_bundles,
-#               finished agent worktrees)
+#               finished agent worktrees, stale Claude temp folders)
 #               Does NOT touch dormant node_modules in -y (needs approval)
 #   --scan      just notify how much is cleanable, delete nothing
 #   --dry       print the plan to stdout, delete nothing, no dialog
@@ -121,6 +125,8 @@ CHROME_CACHE="$HOME/Library/Caches/Google"
 CHROME_PROFILES="$HOME/Library/Application Support/Google/Chrome"
 PNPM_STORE="$HOME/Library/pnpm/store"
 INTERVAL_DAYS=3
+CLAUDE_TMP="/private/tmp/claude-$(id -u)"
+CLAUDE_TMP_HOURS=${CLAUDE_TMP_HOURS:-24}
 PROTECT_HOURS=24
 DORMANT_DAYS=30
 # A Turbopack dev cache only counts as "ballooned" above this size.
@@ -170,7 +176,8 @@ PLAN_TMP="$STATE_DIR/.plan.$$"
 TURBO_TMP="$STATE_DIR/.turbo.$$"
 MEDIA_TMP="$STATE_DIR/.media.$$"
 WT_TMP="$STATE_DIR/.worktrees.$$"
-cleanup_temps() { rm -f "$RUNNING_TMP" "$NEXT_TMP" "$DORM_TMP" "$PLAN_TMP" "$TURBO_TMP" "$MEDIA_TMP" "$WT_TMP"; }
+CTMP_TMP="$STATE_DIR/.claudetmp.$$"
+cleanup_temps() { rm -f "$RUNNING_TMP" "$NEXT_TMP" "$DORM_TMP" "$PLAN_TMP" "$TURBO_TMP" "$MEDIA_TMP" "$WT_TMP" "$CTMP_TMP"; }
 trap cleanup_temps EXIT
 
 # --- detect project dirs with a live dev server ---
@@ -376,6 +383,20 @@ $(scan_roots | while IFS= read -r r; do
   done)
 EOF
 
+# --- stale Claude temp folders: one per session, nothing written for CLAUDE_TMP_HOURS ---
+: > "$CTMP_TMP"
+ctmp_kb=0; ctmp_count=0
+ctmp_stale() { # $1 = session dir; stale when no file or folder in it changed lately
+  [ -z "$(find "$1" -mmin "-$((CLAUDE_TMP_HOURS * 60))" -print -quit 2>/dev/null)" ]
+}
+for d in "$CLAUDE_TMP"/*/*/; do
+  d=${d%/}
+  [ -d "$d" ] && ctmp_stale "$d" || continue
+  sz=$(du -sk "$d" 2>/dev/null | awk '{print $1}')
+  printf '%s\t%s\n' "${sz:-0}" "$d" >> "$CTMP_TMP"
+  ctmp_kb=$((ctmp_kb + ${sz:-0})); ctmp_count=$((ctmp_count + 1))
+done
+
 # --- Chrome cache (safe) vs Chrome profiles (destructive - never touched) ---
 chrome_kb=0; chrome_running=0; chrome_profile_kb=0
 [ -d "$CHROME_CACHE" ] && chrome_kb=$(du -sk "$CHROME_CACHE" 2>/dev/null | awk '{print $1}')
@@ -412,7 +433,7 @@ reboot_kb=${reboot_kb:-0}
 snap_count=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c 'com.apple' || true)
 snap_count=${snap_count:-0}
 
-est_kb=$((next_kb + dmg_kb + docker_kb + npm_kb + claude_kb + dorm_kb + turbo_kb + chrome_kb + pnpm_kb + wt_kb))
+est_kb=$((next_kb + dmg_kb + docker_kb + npm_kb + claude_kb + dorm_kb + turbo_kb + chrome_kb + pnpm_kb + wt_kb + ctmp_kb))
 free_now=$(df -k / | awk 'NR==2{print $4}')
 
 # --- build the human-readable plan (also written to a file for Ask Claude) ---
@@ -467,6 +488,10 @@ Categories:
      Risk: none. Only worktrees with nothing uncommitted, whose commits are
      pushed or already in the default branch, and that are not active work.
 
+ 12. Stale Claude temp folders $(human "$ctmp_kb")  ($ctmp_count sessions, nothing written for ${CLAUDE_TMP_HOURS}h)
+     Risk: none. Session scratch files Claude Code leaves behind when a
+     session ends; a session still writing is never touched.
+
   Reboot would likely free  up to $(human "$reboot_kb") of temp/cache in /private/var/folders$([ "$snap_count" -gt 0 ] && printf ', plus %s local APFS snapshot(s) the OS frees on demand' "$snap_count")
      Nothing here is deleted by reclaim - just restart the Mac.
 PLAN
@@ -511,6 +536,8 @@ if [ "$MODE" = "dry" ]; then
   awk -F'\t' '{printf "  %s  %s\n", $1, $2}' "$MEDIA_TMP" 2>/dev/null
   echo "--- finished agent worktrees (size  path): ---"
   awk -F'\t' '{printf "  %s  %s\n", $1, $2}' "$WT_TMP" 2>/dev/null
+  echo "--- stale Claude temp folders (size  path): ---"
+  awk -F'\t' '{printf "  %s  %s\n", $1, $2}' "$CTMP_TMP" 2>/dev/null
   exit 0
 fi
 
@@ -531,7 +558,7 @@ echo "$now" > "$LAST_RUN"
 
 # --- decide what to clean ---
 do_next=0; do_dmg=0; do_docker=0; do_npm=0; do_claudevm=0; do_dorm=0
-do_turbo=0; do_chrome=0; do_pnpm=0; do_media=0; do_wt=0
+do_turbo=0; do_chrome=0; do_pnpm=0; do_media=0; do_wt=0; do_ctmp=0
 dorm_selected_file=""; media_selected_file=""
 action="skip"
 
@@ -540,7 +567,7 @@ if [ "$MODE" = "yes" ]; then
   # Turbopack caches (active projects - deserve a look), Chrome cache (needs
   # Chrome quit), recordings (personal files) and the pnpm store (see 9 above).
   # Claude vm_bundles only if Claude.app is not running.
-  do_next=1; do_dmg=1; do_docker=1; do_npm=1; do_wt=1
+  do_next=1; do_dmg=1; do_docker=1; do_npm=1; do_wt=1; do_ctmp=1
   [ "$claude_running" = "0" ] && do_claudevm=1
   action="clean"
 else
@@ -894,6 +921,16 @@ if [ "$action" = "clean" ]; then
     done < "$WT_TMP"
   fi
 
+  # Claude temp: re-check right before removing, a session may have woken up.
+  if [ "$do_ctmp" = "1" ] && [ -s "$CTMP_TMP" ]; then
+    while IFS=$'\t' read -r kb d; do
+      [ -d "$d" ] && ctmp_stale "$d" || continue
+      rm -rf "$d" || { echo "FAILED: rm $d"; continue; }
+      rmdir "$(dirname "$d")" 2>/dev/null   # the project folder, once empty
+      removed_json="$removed_json{\"path\":\"$(json_escape "$d")\",\"kb\":${kb:-0}},"
+    done < "$CTMP_TMP"
+  fi
+
   if [ "$do_media" = "1" ] && [ -n "$media_selected_file" ] && [ -s "$media_selected_file" ]; then
     while IFS= read -r f; do
       [ -z "$f" ] || [ ! -f "$f" ] && continue
@@ -907,9 +944,9 @@ if [ "$action" = "clean" ]; then
   removed_json="[${removed_json%,}]"
   after=$(df -k / | awk 'NR==2{print $4}')
   freed=$((after - before)); [ "$freed" -lt 0 ] && freed=0
-  printf '{"ts":"%s","action":"clean","freed_kb":%s,"cleaned":{"next":%s,"dmg":%s,"docker":%s,"npm":%s,"claudevm":%s,"dormant":%s,"turbopack":%s,"chrome":%s,"pnpm":%s,"media":%s,"worktrees":%s},"next_dirs":%s,"dmgs":%s,"dormant_count":%s,"turbo_count":%s,"turbo_blocked":%s,"protected":{"running":%s,"dirty":%s,"recent":%s},"free_after_kb":%s,"removed":%s}\n' \
+  printf '{"ts":"%s","action":"clean","freed_kb":%s,"cleaned":{"next":%s,"dmg":%s,"docker":%s,"npm":%s,"claudevm":%s,"dormant":%s,"turbopack":%s,"chrome":%s,"pnpm":%s,"media":%s,"worktrees":%s,"claudetmp":%s},"next_dirs":%s,"dmgs":%s,"dormant_count":%s,"turbo_count":%s,"turbo_blocked":%s,"protected":{"running":%s,"dirty":%s,"recent":%s},"free_after_kb":%s,"removed":%s}\n' \
     "$ts" "$freed" "$do_next" "$do_dmg" "$do_docker" "$do_npm" "$do_claudevm" "$do_dorm" \
-    "$do_turbo" "$do_chrome" "$do_pnpm" "$do_media" "$do_wt" \
+    "$do_turbo" "$do_chrome" "$do_pnpm" "$do_media" "$do_wt" "$do_ctmp" \
     "$next_count" "$dmg_count" "$dorm_count" "$turbo_count" "$turbo_blocked" \
     "$prot_running" "$prot_dirty" "$prot_recent" "$after" "$removed_json" >> "$LOG"
   osascript -e "display notification \"Freed $(human "$freed") - $(human "$after") free now.\" with title \"Disk Cleanup\"" 2>/dev/null

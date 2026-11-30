@@ -25,5 +25,5 @@ echo "cleaned: ${before} -> ${after} GB free"
 if [ "$after" -ge "$MIN_FREE_GB" ]; then
   notify disk </dev/null  # cleaned enough: any earlier "still low" is fixed
 else
-  echo "still low after cleaning caches (under ${MIN_FREE_GB} GB free): ask tech-lead to run reclaim, and restart the Mac when you can" | notify disk
+  echo "still low after cleaning caches (under ${MIN_FREE_GB} GB free): ask tech-lead to find what fills it (System Settings > Storage shows what reclaim cannot see)" | notify disk
 fi
