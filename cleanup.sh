@@ -540,8 +540,9 @@ Other suspects (reported, never deleted here):
   - Time Machine snapshots   $snap_count on this Mac, size not shown by macOS. The backup on the
     drive is separate and stays. Remove one: tmutil deletelocalsnapshots <date>
   - uv (Python) cache        $(human "$uv_kb")  Downloads again when needed: uv cache clean
-  - iOS simulators           $(human "$sim_kb")  Only for building iPhone apps. Remove in
-    System Settings > General > Storage > Developer
+  - iOS simulators           $(human "$sim_kb")  Only for building iPhone apps. Without
+    Xcode, System Settings does not list them; use simctl in /Library/Developer/PrivateFrameworks/
+    CoreSimulator.framework/Versions/A/Resources/bin: simctl runtime list, then runtime delete <id>
 PLAN
   if [ "$skipped" -gt 0 ]; then
     echo ""
