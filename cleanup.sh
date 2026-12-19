@@ -39,7 +39,9 @@
 #                                 versions but the newest, older copies of an
 #                                 editor extension, VS Code / Cursor updaters.
 #
-# Also reported (never auto-deleted): how much a reboot would likely free.
+# Also reported (never auto-deleted): how much a reboot would likely free, and
+# the "other suspects" that have filled the disk before (swap, snapshots, uv
+# cache, iOS simulators).
 #
 # ACTIVE-WORK AWARENESS still applies to .next and dormant node_modules:
 #   a project is protected if a dev server is running for it, its git tree
@@ -456,6 +458,17 @@ reboot_kb=${reboot_kb:-0}
 snap_count=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c 'com.apple' || true)
 snap_count=${snap_count:-0}
 
+# --- other suspects (reported only): each has filled this disk before and is
+# easy to miss, because it is hidden from Finder or looks like "System Data" ---
+swap_kb=$(sysctl -n vm.swapusage 2>/dev/null | awk '{sub(/M$/,"",$3); printf "%d", $3*1024}')
+swap_kb=${swap_kb:-0}
+up_days=$(( ($(date +%s) - $(sysctl -n kern.boottime | sed -E 's/^.* sec = ([0-9]+).*/\1/')) / 86400 ))
+uv_kb=$(du -sk "${UV_CACHE_DIR:-$HOME/.cache/uv}" 2>/dev/null | awk '{print $1}')
+uv_kb=${uv_kb:-0}
+sim_kb=$(du -skc /System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime \
+  /Library/Developer/CoreSimulator "$HOME/Library/Developer/CoreSimulator" 2>/dev/null | awk 'END{print $1}')
+sim_kb=${sim_kb:-0}
+
 est_kb=$((next_kb + dmg_kb + docker_kb + npm_kb + claude_kb + dorm_kb + turbo_kb + chrome_kb + pnpm_kb + wt_kb + ctmp_kb + old_kb))
 free_now=$(df -k / | awk 'NR==2{print $4}')
 
@@ -521,6 +534,14 @@ Categories:
 
   Reboot would likely free  up to $(human "$reboot_kb") of temp/cache in /private/var/folders$([ "$snap_count" -gt 0 ] && printf ', plus %s local APFS snapshot(s) the OS frees on demand' "$snap_count")
      Nothing here is deleted by reclaim - just restart the Mac.
+
+Other suspects (reported, never deleted here):
+  - Memory swapped to disk   $(human "$swap_kb")  (Mac on for $up_days day(s); a restart frees it)
+  - Time Machine snapshots   $snap_count on this Mac, size not shown by macOS. The backup on the
+    drive is separate and stays. Remove one: tmutil deletelocalsnapshots <date>
+  - uv (Python) cache        $(human "$uv_kb")  Downloads again when needed: uv cache clean
+  - iOS simulators           $(human "$sim_kb")  Only for building iPhone apps. Remove in
+    System Settings > General > Storage > Developer
 PLAN
   if [ "$skipped" -gt 0 ]; then
     echo ""

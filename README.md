@@ -77,7 +77,8 @@ It also **reports without deleting**: how much a reboot would likely free
 (`/private/var/folders` plus local APFS snapshots), and - if Docker Desktop is
 not running - it offers to start it and rescan, since Docker's disk image is
 often the single biggest reclaimable item and is invisible while the daemon is
-down.
+down. It also lists other suspects that hide from Finder, with how to free each:
+memory swapped to disk, Time Machine snapshots, the uv cache and iOS simulators.
 
 Space freed is always measured from real `df` before/after, never estimated.
 
