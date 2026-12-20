@@ -41,7 +41,7 @@
 #
 # Also reported (never auto-deleted): how much a reboot would likely free, and
 # the "other suspects" that have filled the disk before (swap, snapshots, uv
-# cache, iOS simulators, dictation recordings).
+# cache, iOS simulators, dictation recordings, test browsers).
 #
 # ACTIVE-WORK AWARENESS still applies to .next and dormant node_modules:
 #   a project is protected if a dev server is running for it, its git tree
@@ -489,6 +489,17 @@ EOF
   fi
 fi
 
+# Test browsers (Playwright, headless Chrome) that a script or AI session started; one whose
+# script is gone (parent 1) was left running.
+read -r tb_kb tb_count tb_left <<EOF
+$(ps -axww -o ppid=,rss=,args= | awk '/--headless/ && !/--type=/ && /ms-playwright|puppeteer|Google Chrome/ && !/awk|pw_run/ {
+    kb+=$2; n++; if ($1==1) l++} END {printf "%d %d %d\n", kb, n, l}')
+EOF
+tb_note="none running"
+[ "$tb_count" -gt 0 ] && tb_note="$(human "$tb_kb") of memory, $tb_count running"
+[ "$tb_left" -gt 0 ] && tb_note="$tb_note
+    LEFT RUNNING: $tb_left whose script is gone; the daily run closes them"
+
 est_kb=$((next_kb + dmg_kb + docker_kb + npm_kb + claude_kb + dorm_kb + turbo_kb + chrome_kb + pnpm_kb + wt_kb + ctmp_kb + old_kb))
 free_now=$(df -k / | awk 'NR==2{print $4}')
 
@@ -564,6 +575,7 @@ Other suspects (reported, never deleted here):
     Xcode, System Settings does not list them; use simctl in /Library/Developer/PrivateFrameworks/
     CoreSimulator.framework/Versions/A/Resources/bin: simctl runtime list, then runtime delete <id>
   - Dictation recordings     $dict_note
+  - Test browsers            $tb_note
 PLAN
   if [ "$skipped" -gt 0 ]; then
     echo ""

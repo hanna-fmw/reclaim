@@ -79,7 +79,8 @@ not running - it offers to start it and rescan, since Docker's disk image is
 often the single biggest reclaimable item and is invisible while the daemon is
 down. It also lists other suspects that hide from Finder, with how to free each:
 memory swapped to disk, Time Machine snapshots, the uv cache, iOS simulators and
-Superwhisper's dictation recordings (it flags any left running for 10+ minutes).
+Superwhisper's dictation recordings (it flags any left running for 10+ minutes),
+and test browsers a script left open (the daily run closes those).
 
 Space freed is always measured from real `df` before/after, never estimated.
 

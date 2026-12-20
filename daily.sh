@@ -16,6 +16,9 @@ fi
 MIN_FREE_GB=${MIN_FREE_GB:-15}
 free_gb() { df -g / | awk 'NR==2{print $4}'; }
 
+# Test browsers (Playwright, headless Chrome) a script left running use memory: close them every day, disk low or not.
+[ -n "$OPS" ] && [ -f "$OPS/lib/browsers.py" ] && (cd "$OPS" && python3 -m lib.browsers --close)
+
 before=$(free_gb)
 if [ "$before" -ge "$MIN_FREE_GB" ]; then echo "ok: ${before} GB free"; notify disk </dev/null; exit 0; fi
 
