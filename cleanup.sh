@@ -41,7 +41,7 @@
 #
 # Also reported (never auto-deleted): how much a reboot would likely free, and
 # the "other suspects" that have filled the disk before (swap, snapshots, uv
-# cache, iOS simulators).
+# cache, iOS simulators, dictation recordings).
 #
 # ACTIVE-WORK AWARENESS still applies to .next and dormant node_modules:
 #   a project is protected if a dev server is running for it, its git tree
@@ -468,6 +468,26 @@ uv_kb=${uv_kb:-0}
 sim_kb=$(du -skc /System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime \
   /Library/Developer/CoreSimulator "$HOME/Library/Developer/CoreSimulator" 2>/dev/null | awk 'END{print $1}')
 sim_kb=${sim_kb:-0}
+# Superwhisper keeps the sound of every dictation, and one that was never stopped
+# records until the app quits: count recordings over DICTATION_LONG_MIN minutes.
+DICTATION_DIR="${DICTATION_DIR:-$HOME/Documents/superwhisper/recordings}"
+DICTATION_LONG_MIN="${DICTATION_LONG_MIN:-10}"
+dict_note="none found"
+if [ -d "$DICTATION_DIR" ]; then
+  if ls "$DICTATION_DIR" >/dev/null 2>&1; then
+    read -r dict_kb dict_count dict_long dict_max <<EOF
+$(find "$DICTATION_DIR" -type f \( -name '*.ogg' -o -name '*.wav' -o -name '*.m4a' \) \
+    -exec /usr/bin/stat -f '%b %B %m' {} + 2>/dev/null | awk -v lim="$DICTATION_LONG_MIN" '
+    {kb+=$1/2; n++; m=($3-$2)/60; if (m>=lim) l++; if (m>max) max=m}
+    END {printf "%d %d %d %d\n", kb, n, l, max}')
+EOF
+    dict_note="$(human "$dict_kb")  ($dict_count sound files in $DICTATION_DIR)"
+    [ "$dict_long" -gt 0 ] && dict_note="$dict_note
+    LEFT RUNNING? $dict_long of them ran ${DICTATION_LONG_MIN}+ min, the longest $dict_max min"
+  else
+    dict_note="could not read $DICTATION_DIR"
+  fi
+fi
 
 est_kb=$((next_kb + dmg_kb + docker_kb + npm_kb + claude_kb + dorm_kb + turbo_kb + chrome_kb + pnpm_kb + wt_kb + ctmp_kb + old_kb))
 free_now=$(df -k / | awk 'NR==2{print $4}')
@@ -543,6 +563,7 @@ Other suspects (reported, never deleted here):
   - iOS simulators           $(human "$sim_kb")  Only for building iPhone apps. Without
     Xcode, System Settings does not list them; use simctl in /Library/Developer/PrivateFrameworks/
     CoreSimulator.framework/Versions/A/Resources/bin: simctl runtime list, then runtime delete <id>
+  - Dictation recordings     $dict_note
 PLAN
   if [ "$skipped" -gt 0 ]; then
     echo ""

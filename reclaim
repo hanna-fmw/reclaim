@@ -383,7 +383,8 @@ ${B}Also reported, never deleted${R}
   APFS snapshots), and - if Docker Desktop is not running - an offer to start
   it and rescan, since its images are usually the single biggest item.
   Other suspects that hide from Finder: memory swapped to disk, Time Machine
-  snapshots, the uv (Python) cache and iOS simulators.
+  snapshots, the uv (Python) cache, iOS simulators and dictation recordings
+  (Superwhisper), including any that was left running.
 
 ${B}Active-work protection${R} always applies to .next and dormant node_modules:
   a project is skipped if a dev server is running for it, its git tree is
